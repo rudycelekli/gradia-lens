@@ -161,6 +161,67 @@ class ViewerTests(unittest.TestCase):
             ],
         }
         document = self.render(trace)
+        self.check_dom(document, r"""
+const select = layer => get('layer').handlers.change({target:{value:String(layer)}});
+select(0);
+assert.equal(get('mlp').children[0].children[0].textContent, '7');
+select(1);
+assert.equal(get('mlp').children[0].children[0].textContent, '9');
+assert.match(get('attention').textContent, /No individual attention-head measurements/);
+select(2);
+assert.equal(get('mlp').children.length, 1);
+assert.equal(get('mlp').textContent, 'No individual MLP coordinates were captured.');
+select(0);
+assert.equal(get('mlp').children[0].children[0].textContent, '7');
+""")
+
+    def search_result(self):
+        return {
+            "experiment_id": "example",
+            "points": [
+                {"layer": 1, "strength": 0, "target_gain": 0, "regression_damage": 0, "score": 0},
+                {"layer": 1, "strength": 0.5, "target_gain": 1, "regression_damage": 0.2, "score": 0.6},
+            ],
+            "selected": {"layer": 1, "strength": 0.5},
+            "confirmation_used_for_selection": False,
+            "selected_evaluation": {
+                "experiment_id": "example", "layer": 1, "strength": 0.5,
+                "rows": [{"partition": "confirmation", "prompt": "held out"}],
+            },
+        }
+
+    def test_search_replay_requires_matching_evidence(self):
+        result = self.search_result()
+        self.assertEqual(embedded(self.render(result))["evaluation"], result["selected_evaluation"])
+        for change in ({"strength": 0}, {"layer": 2}, {"experiment_id": "other"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.render({**result, "selected_evaluation": {**result["selected_evaluation"], **change}})
+        for change in (
+            {"points": result["points"][:1]},
+            {"points": result["points"] * 2},
+            {"confirmation_used_for_selection": True},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.render({**result, **change})
+
+    @unittest.skipUnless(shutil.which("node"), "DOM regression requires Node")
+    def test_search_replay_separates_selection_from_confirmation(self):
+        document = self.render({"operation": "search", "result": self.search_result()})
+        self.check_dom(document, r"""
+assert.equal(get('search').hidden, true);
+get('intervened').handlers.click();
+assert.equal(get('search').hidden, false);
+const trials = get('search-rows');
+assert.equal(trials.children.length, 2);
+assert.equal(trials.children[0].children[4].textContent, '0');
+assert.match(trials.children[1].textContent, /Selected/);
+assert.doesNotMatch(trials.textContent, /held out/);
+assert.match(get('test-rows').textContent, /held out/);
+get('original').handlers.click();
+assert.equal(get('search').hidden, true);
+""")
+
+    def check_dom(self, document, assertions):
         script = re.findall(r"<script>(.*?)</script>", document, re.S)[0]
         harness = r"""
 const assert = require('node:assert/strict'), vm = require('node:vm');
@@ -184,17 +245,6 @@ const document = {
   createTextNode: text => { const element = new Element(); element.textContent = text; return element; }
 };
 vm.runInNewContext(SCRIPT, {document});
-const select = layer => get('layer').handlers.change({target:{value:String(layer)}});
-select(0);
-assert.equal(get('mlp').children[0].children[0].textContent, '7');
-select(1);
-assert.equal(get('mlp').children[0].children[0].textContent, '9');
-assert.match(get('attention').textContent, /No individual attention-head measurements/);
-select(2);
-assert.equal(get('mlp').children.length, 1);
-assert.equal(get('mlp').textContent, 'No individual MLP coordinates were captured.');
-select(0);
-assert.equal(get('mlp').children[0].children[0].textContent, '7');
 """
         harness = (
             "const PAYLOAD="
@@ -202,7 +252,7 @@ assert.equal(get('mlp').children[0].children[0].textContent, '7');
             + ";const SCRIPT="
             + json.dumps(script)
             + ";\n"
-            + harness
+            + harness + assertions
         )
         result = subprocess.run(
             [shutil.which("node"), "-e", harness], capture_output=True, text=True, check=False
