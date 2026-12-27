@@ -89,6 +89,7 @@ gradia-lens evaluate --experiment positive-tone --strength 0.35 \
   --include-confirmation --output receipts/evaluate.json
 gradia-lens search --experiment future-tense --layers 8 10 \
   --strengths 0 0.15 0.35 --budget 6 --output receipts/search.json
+gradia-lens view receipts/search.json --output receipts/search.html
 gradia-lens challenge --strength 0.35 --budget 12 --output receipts/challenge.json
 gradia-lens replay receipts/compare.json --output receipts/replayed.json
 ```
@@ -107,6 +108,9 @@ semantic label. `trace` accepts at most 48 tokens; other inputs are bounded to
 the single selected setting on confirmation data. A user choosing another
 setting after reading confirmation has converted that set into exploratory
 data and should collect fresh confirmation examples.
+
+In the offline search viewer, choose **Captured intervention** to see discovery
+scores in trial order and inspect the selected setting’s probe rows by partition.
 
 ## Python API
 

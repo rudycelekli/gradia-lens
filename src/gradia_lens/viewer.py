@@ -28,6 +28,31 @@ def _payload(record: dict[str, Any]) -> dict[str, Any]:
         else:
             comparison = data
     evaluation = data.get("evaluation")
+    search = None
+    if record.get("operation") == "search" or "selected_evaluation" in data:
+        selected = data.get("selected")
+        evaluation = data.get("selected_evaluation")
+        points = data.get("points")
+        if not isinstance(selected, dict) or not isinstance(evaluation, dict):
+            raise ValueError("A search needs a selected setting and its evaluation.")
+        if not isinstance(points, list) or any(not isinstance(point, dict) for point in points):
+            raise ValueError("A search needs recorded candidate points.")
+        if data.get("confirmation_used_for_selection") is not False:
+            raise ValueError("Replay requires discovery-only selection.")
+
+        def matches(item: dict[str, Any]) -> bool:
+            return all(
+                selected.get(key) is not None and selected[key] == item.get(key)
+                for key in ("layer", "strength")
+            )
+
+        if not matches(evaluation) or data.get("experiment_id") != evaluation.get("experiment_id"):
+            raise ValueError("The selected evaluation belongs to a different intervention.")
+        indices = [index for index, point in enumerate(points) if matches(point)]
+        if len(indices) != 1:
+            raise ValueError("The selected setting must identify one recorded candidate.")
+        search = {"selected_index": indices[0]}
+
     if evaluation is None and isinstance(data.get("rows"), list):
         evaluation = data
     if not any(isinstance(item, dict) for item in (trace, comparison, component, evaluation)):
@@ -62,6 +87,7 @@ def _payload(record: dict[str, Any]) -> dict[str, Any]:
         "comparison": comparison,
         "component": component,
         "evaluation": evaluation,
+        "search": search,
         "record": record,
     }
 
@@ -97,6 +123,11 @@ _HTML = r"""<!doctype html>
 <section><span class="label" id="context"></span><div class="controls"><button id="original" aria-pressed="true">Original / undo replay</button><button id="intervened" aria-pressed="false">Captured intervention</button><button id="component" aria-pressed="false" hidden>Independent component preview</button></div><div class="outputs" id="outputs"><article><span class="label">Original continuation</span><p id="before"></p></article><article><span class="label" id="after-label">Selected captured continuation</span><p id="after"></p></article></div><p class="proof" id="proof"></p><p class="note" id="run-note"></p></section>
 <section id="trace"><span class="label">Partial recorded computation</span><h2>Follow tokens through transformer blocks.</h2><div class="columns"><div><div class="controls"><label>Block <select id="layer"></select></label><label>Token <select id="token"></select></label></div><div class="field" id="planes"></div><p class="note" id="legend"></p></div><div><h3>Observed attention routing</h3><div class="heads" id="heads"></div><div class="scroll" id="attention"></div><dl class="stats" id="stats"></dl><p class="note">Head projections and intermediate first-token readouts are measured numerical descriptions. Attention weights do not prove causal importance. Unnamed MLP coordinates are not complete concepts.</p><h3>Measured MLP coordinates</h3><div class="scroll"><table><thead><tr><th>Unit</th><th>Original activation</th><th>Intervened activation</th><th>Projected difference RMS</th></tr></thead><tbody id="mlp"></tbody></table></div></div></div><p class="note">Each plane is a recorded block. Nodes are measured input-token residuals. Dashed lines show the architectural residual sequence only; they carry no inferred influence score.</p><div id="patches"><h3>Whole-residual causal restoration probes</h3><p class="note">Restore the original last-token post-block residual inside a steered pass. Ratios are reported without clipping; this coarse patch does not identify a unique circuit.</p><table><thead><tr><th>Patched block</th><th>Patched final margin</th><th>Effect reverted</th></tr></thead><tbody id="patch-rows"></tbody></table></div></section>
 <section id="parameter" hidden><span class="label">Independent physical parameter experiment</span><h2>Verify the parameter snapshot.</h2><p>This preview has its own baseline. No residual-steering trace is presented as telemetry of this different intervention. A parameter influence experiment is not a validated learned-fact edit.</p><dl id="parameter-values"></dl></section>
+<section id="search" hidden>
+<span class="label">Discovery only</span><h2>Candidate scores in measurement order</h2>
+<p class="note">Selection used discovery probes only. The evidence below covers the selected setting. Confirmation probes did not influence selection.</p>
+<div class="scroll"><table><thead><tr><th>Block</th><th>Strength</th><th>Target gain</th><th>Regression damage</th><th>Score</th><th>Selection</th></tr></thead><tbody id="search-rows"></tbody></table></div>
+</section>
 <section id="tests"><span class="label">Recorded probe evidence</span><h2>Inspect the intended effect and its side effects.</h2><p class="note" id="test-note"></p><div class="scroll"><table><thead><tr><th>Prompt / expectation</th><th>Case group</th><th>Original log p</th><th>Intervened log p</th><th>Recorded expected log p Δ</th><th>Outcome</th></tr></thead><tbody id="test-rows"></tbody></table></div></section>
 <section><details><summary>Inspect the exact source record and provenance</summary><p class="note">This is a local rendering of supplied data, not independent verification of its provenance. Review the model/source fingerprints and restoration fields before relying on the record.</p><pre id="record-json"></pre></details></section>
 </main><script id="lens-record" type="application/json">__RECORD__</script><script>
@@ -109,7 +140,21 @@ let mode='original', layer=trace&&trace.layers.length?trace.layers[trace.layers.
 function chosen(){return mode==='component'?component:comparison||(!trace?component:null);}
 function output(target,run,value){target.replaceChildren();if(!run||!value||typeof value.continuation!=='string'){target.append(node('span','No generated continuation was captured.'));return;}const prompt=node('span',run.prompt||'','prompt');target.append(prompt,document.createTextNode(value.continuation));}
 function proof(run){const r=run&&run.restoration;if(!r){$('proof').textContent='No restoration check was captured in this record.';return;}$('proof').textContent=`Captured restoration: logits ${r.exact_logits===true?'match exactly':r.exact_logits===false?'differ':'unmeasured'}; generated tokens ${r.exact_tokens===true?'match exactly':r.exact_tokens===false?'differ':'not checked'}; remaining hooks ${r.hooks_after===undefined?'unmeasured':r.hooks_after}; max logit difference ${num(r.max_logit_difference,7)}.`;$('proof').className='proof'+(r.exact_logits===true&&r.exact_tokens!==false&&r.hooks_after===0?' ok':'');}
-function render(){for(const id of ['original','intervened','component'])$(id).setAttribute('aria-pressed',String(mode===id));const run=chosen();output($('before'),run,run&&run.baseline);output($('after'),run,run&&(mode==='original'?run.baseline:run.steered));$('after-label').textContent=mode==='original'?'Original recording':mode==='component'?'Independent component preview':'Captured intervention';proof(run||trace);$('context').textContent=trace?`Captured experiment ${trace.experiment_id||''} · ${trace.layers.length} blocks · ${trace.tokens.length} input tokens`:'Captured experiment record';$('run-note').textContent=mode==='component'?'This preview is an independent physical intervention. Its own original baseline is shown; the steering graph and steering tests are hidden.':'Replay selects recorded values only. Generated vocabulary metrics are conditional candidate-string proxies; they do not establish overall quality or truthfulness.';$('trace').hidden=!trace||mode==='component';$('parameter').hidden=mode!=='component'||!component||!component.parameter;$('tests').hidden=!evaluation||mode==='component';if(trace&&mode!=='component')renderTrace();if(evaluation&&mode!=='component')renderTests();if(mode==='component'&&component&&component.parameter)renderParameter();}
+function renderSearch(){
+  $('search').hidden=!data.search||mode!=='intervened';
+  if($('search').hidden)return;
+  const points=(data.record.result??data.record).points;
+  $('search-rows').replaceChildren();
+  points.forEach((point,index)=>{
+    const row=node('tr');
+    for(const value of [point.layer,point.strength,point.target_gain,point.regression_damage,point.score]){
+      row.append(node('td',finite(value)?String(value):'Unmeasured','mono'));
+    }
+    row.append(node('td',index===data.search.selected_index?'Selected':''));
+    $('search-rows').append(row);
+  });
+}
+function render(){renderSearch();for(const id of ['original','intervened','component'])$(id).setAttribute('aria-pressed',String(mode===id));const run=chosen();output($('before'),run,run&&run.baseline);output($('after'),run,run&&(mode==='original'?run.baseline:run.steered));$('after-label').textContent=mode==='original'?'Original recording':mode==='component'?'Independent component preview':'Captured intervention';proof(run||trace);$('context').textContent=trace?`Captured experiment ${trace.experiment_id||''} · ${trace.layers.length} blocks · ${trace.tokens.length} input tokens`:'Captured experiment record';$('run-note').textContent=mode==='component'?'This preview is an independent physical intervention. Its own original baseline is shown; the steering graph and steering tests are hidden.':'Replay selects recorded values only. Generated vocabulary metrics are conditional candidate-string proxies; they do not establish overall quality or truthfulness.';$('trace').hidden=!trace||mode==='component';$('parameter').hidden=mode!=='component'||!component||!component.parameter;$('tests').hidden=!evaluation||mode==='component';if(trace&&mode!=='component')renderTrace();if(evaluation&&mode!=='component')renderTests();if(mode==='component'&&component&&component.parameter)renderParameter();}
 function renderTrace(){const block=trace.layers.find(r=>r.layer===layer)||trace.layers[0], tok=trace.tokens.find(t=>t.index===token)||trace.tokens[0];if(!block||!tok)return;layer=block.layer;token=tok.index;$('layer').value=String(layer);$('token').value=String(token);const original=mode==='original';const max=Math.max(1e-12,...trace.layers.flatMap(r=>(r.tokens||[]).map(t=>original?t.baseline_rms:t.delta_rms).filter(finite)));const height=68+trace.layers.length*38,width=Math.max(660,trace.tokens.length*42+230),span=width-245;const point=(i,j)=>{const f=trace.tokens.length>1?j/(trace.tokens.length-1):.5;return{x:70+(trace.layers.length-1-i)*10+35+f*(span-25),y:44+i*38+12-f*19};};const field=svg('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':'Recorded token residual depth planes'});field.style.height=height+'px';field.style.width=width+'px';trace.tokens.forEach((t,j)=>trace.layers.slice(0,-1).forEach((r,i)=>{const a=point(i,j),b=point(i+1,j);field.append(svg('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,stroke:'var(--muted)','stroke-opacity':.18,'stroke-dasharray':'2 3'}));}));trace.layers.forEach((r,i)=>{const left=70+(trace.layers.length-1-i)*10,top=44+i*38,active=!original&&r.layer===trace.layer&&trace.strength!==0;field.append(svg('polygon',{points:`${left},${top} ${left+span},${top-24} ${left+span+38},${top+7} ${left+38},${top+31}`,fill:'var(--surface)','fill-opacity':.75,stroke:active?'var(--accent)':'var(--line)'}),svg('text',{x:12,y:top+14,'font-size':10,'font-family':'monospace',fill:active?'var(--accent)':'var(--muted)'},'L'+String(r.layer).padStart(2,'0')+(active?' ←':'')));trace.tokens.forEach((t,j)=>{const m=(r.tokens||[]).find(c=>c.index===t.index);if(!m)return;const value=original?m.baseline_rms:m.delta_rms,p=point(i,j),selected=layer===r.layer&&token===t.index,g=svg('g',{role:'button',tabindex:0,'aria-label':`Block ${r.layer}, token ${t.index} ${t.text}: ${num(value)} residual units`});g.style.cursor='pointer';const select=()=>{layer=r.layer;token=t.index;render();};g.addEventListener('click',select);g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}});g.append(svg('title',{},`Block ${r.layer}, token ${t.index}: ${JSON.stringify(t.text)}; ${num(value)} residual units`),svg('circle',{cx:p.x,cy:p.y,r:selected?8:5,fill:'var(--paper)',stroke:selected?'var(--ink)':'var(--line)'}),svg('circle',{cx:p.x,cy:p.y,r:selected?6:4,fill:'var(--accent)','fill-opacity':finite(value)?Math.min(1,Math.abs(value)/max)*.85:0}));if(selected)g.append(svg('text',{x:p.x+13,y:p.y-7,'font-size':9,'font-family':'monospace',fill:'var(--ink)'},`t${t.index} · ${num(value)}`));field.append(g);});});trace.tokens.forEach((t,j)=>{const p=point(trace.layers.length-1,j);field.append(svg('text',{x:p.x,y:height-6,'text-anchor':'middle','font-size':9,'font-family':'monospace',fill:'var(--muted)'},'t'+t.index+' '+String(t.text).replace(/ /g,'␠').slice(0,7)));});$('planes').replaceChildren(field);$('legend').textContent=(original?'Original residual RMS':'RMS of intervened minus original residual')+`: 0 to ${num(max)} residual units. Zero differences remain zero.`;renderHead(block,original);renderPatches();}
 function stat(label,value){const row=node('div');row.append(node('dt',label),node('dd',value));$('stats').append(row);}
 function renderMLP(block,original){stat('MLP output / RMS',num((original?block.mlp?.baseline_rms_by_token:block.mlp?.steered_rms_by_token)?.[token]));stat('Projected first-token margin / nats',num((original?block.intermediate_readout?.baseline_margin_by_token:block.intermediate_readout?.steered_margin_by_token)?.[token]));$('mlp').replaceChildren();const units=block.mlp?.top_units_by_token?.[token]||[];for(const unit of units){const row=node('tr');for(const value of [unit.index,num(unit.baseline_activation),num(unit.steered_activation),num(unit.delta_contribution_rms)])row.append(node('td',value));$('mlp').append(row);}if(!units.length){const row=node('tr'),cell=node('td','No individual MLP coordinates were captured.');cell.colSpan=4;row.append(cell);$('mlp').append(row);}}
